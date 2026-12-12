@@ -51,7 +51,31 @@ static void fixture(int i) {
 static void load(int i) { assert(h_ro_LoadModule(&handles[i - 1], raw[i - 1], NULL, 32, 1) == 0); }
 static void unload(int i) { h_ro_UnloadModule(&handles[i - 1]); assert(!g_mod[i].loaded); }
 
+static void frame_settings(void) {
+    uint8_t image[0xd8 + 16] = {0};
+    module_t m = {.name = "main", .base = image, .fps_state_off = 16, .size = sizeof image};
+    setenv("DM_FPS_TARGET", "30", 1);
+    setenv("DM_SCENE_SIZE", "960x540", 1);
+    install_fps_state(&m);
+    dm_fps_state_apply();
+    float target; memcpy(&target, image + 16, sizeof target);
+    assert(target == 30);
+    for (size_t i = 16 + 0x40; i < sizeof image; ++i) assert(!image[i]);
+    m.size = 16 + 0x40;
+    setenv("DM_SCENE_SIZE", "invalid", 1);   // ignored without the scene stubs
+    install_fps_state(&m);
+    dm_fps_state_apply();
+    m.size = sizeof image; m.resolution_scale = 1;
+    setenv("DM_SCENE_SIZE", "960x540", 1);
+    install_fps_state(&m);
+    dm_fps_state_apply();
+    uint32_t wh[2]; memcpy(wh, image + 16 + 0xb0, sizeof wh);
+    assert(wh[0] == 960 && wh[1] == 540 && image[sizeof image - 1] == 0xff);
+    dm_fps_state = NULL;
+}
+
 int main(void) {
+    frame_settings();
     FILE *manifest = tmpfile(); assert(manifest);
     fputs("# NRO manifest\n\nrefused 00 128\n", manifest);
     for (int i = 0; i < 1432; i++) fprintf(manifest, "nro%d 00 128\n", i);

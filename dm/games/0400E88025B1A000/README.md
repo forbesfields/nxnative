@@ -51,7 +51,7 @@ Every 3D target is 768x432 from the first frame of the title to the tutorial: Me
 - `[RED] DLSS: the game's bias mask (a reactive mask for MetalFX) is not passed on`.
 - The game's wake-up eventfd fails (the host refuses `nn::socket::EventFd`), so its HTTP thread polls without a wake-up; harmless offline.
 - A `pso_manifest.tsv` has not been recorded; `render_cond` not tried; the later levels and combat, and iOS, not tested.
-- Mario Kart World 1.8.0 has not been run with the camera answers changed for this game.
+- Host tests check zeroed replies for the linked Mario Kart World camera client and the copied event for the separate Star Fox module. Neither game has been run with this selection logic.
 
 ## Android bring-up
 

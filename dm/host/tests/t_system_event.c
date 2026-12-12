@@ -58,7 +58,11 @@ uint64_t guest_ns(void) { return now_ns(); }
 int dm_detclock_enabled(void) { return 0; }
 int dm_guest_as_contains(uintptr_t addr) { (void)addr; return 0; }
 int dm_sdk_major(void) { return 20; }
-int dm_main_imports(const char *prefix) { (void)prefix; return 1; }
+static int linked_camera;
+int dm_main_imports(const char *prefix) {
+    if (!strcmp(prefix, "_ZN2nn6camera3sdk19CreateCameraContextEPNS_5gsdrv18UniqueNativeHandleE")) return linked_camera;
+    return 1;
+}
 module_t *module_of(const void *p) { (void)p; return NULL; }
 void dm_backtrace(uint64_t fp) { (void)fp; }
 uint32_t hle_hid_connected_npad(void) { return 0; }
@@ -137,12 +141,12 @@ static void copied_read_end(void) {
     pthread_mutex_lock(&G); assert(!h_peek(copy, O_EVENT_R)); pthread_mutex_unlock(&G);
 }
 // Resolve exactly the SDK imports the service watcher calls, through the host's normal force-hook table.
-static void *purchase_hook(const char *name) {
+static void *service_hook(const char *name) {
     extern const struct mach_header_64 _mh_execute_header;
     unsigned long bytes = 0;
     const hle_force_ent *entries = (const hle_force_ent *)getsectiondata(&_mh_execute_header, "__DATA", "swforce", &bytes);
     for (size_t i = 0; i < bytes / sizeof *entries; i++) if (!strcmp(entries[i].name, name)) return (void *)entries[i].fn;
-    fprintf(stderr, "missing purchased-item hook: %s\n", name); abort();
+    fprintf(stderr, "missing service hook: %s\n", name); abort();
 }
 typedef struct { void *guest; test_event *(*get)(void); test_event *event; } purchase_reader;
 static void *purchase_read(void *arg) {
@@ -152,13 +156,13 @@ static void *purchase_read(void *arg) {
     return NULL;
 }
 static void purchased_event(void) {
-    void (*init)(void) = purchase_hook("_ZN2nn2ec24InitializePurchasedEventEv");
-    void (*init_all)(void) = purchase_hook("_ZN2nn2ec27InitializeAllPurchasedEventEv");
-    void (*init_app)(const uint64_t *) = purchase_hook("_ZN2nn2ec27InitializeAllPurchasedEventERKNS_13ApplicationIdE");
-    void (*finish)(void) = purchase_hook("_ZN2nn2ec22FinalizePurchasedEventEv");
-    test_event *(*get)(void) = purchase_hook("_ZN2nn2ec17GetPurchasedEventEv");
-    unsigned (*pop)(void *) = purchase_hook("_ZN2nn2ec20PopPurchasedItemInfoEPNS0_17PurchasedItemInfoE");
-    unsigned (*pop_private)(void *) = purchase_hook("_ZN2nn2ec20PopPurchasedItemInfoEPNS0_27PurchasedItemInfoForPrivateE");
+    void (*init)(void) = service_hook("_ZN2nn2ec24InitializePurchasedEventEv");
+    void (*init_all)(void) = service_hook("_ZN2nn2ec27InitializeAllPurchasedEventEv");
+    void (*init_app)(const uint64_t *) = service_hook("_ZN2nn2ec27InitializeAllPurchasedEventERKNS_13ApplicationIdE");
+    void (*finish)(void) = service_hook("_ZN2nn2ec22FinalizePurchasedEventEv");
+    test_event *(*get)(void) = service_hook("_ZN2nn2ec17GetPurchasedEventEv");
+    unsigned (*pop)(void *) = service_hook("_ZN2nn2ec20PopPurchasedItemInfoEPNS0_17PurchasedItemInfoE");
+    unsigned (*pop_private)(void *) = service_hook("_ZN2nn2ec20PopPurchasedItemInfoEPNS0_27PurchasedItemInfoForPrivateE");
     init();
     pthread_t threads[4]; purchase_reader readers[4];
     for (unsigned i = 0; i < 4; ++i) {
@@ -176,11 +180,35 @@ static void purchased_event(void) {
     finish(); init_all(); finish(); init_app(&marker);
     assert(get() && g_nse == 1 && !signalled(get())); finish();
 }
+// Mario Kart World links the client into main. Star Fox calls through a separate camera module.
+static void camera_sessions(void) {
+    Result (*open_camera)(uint32_t *) = service_hook("_ZN2nn6camera3sdk19CreateCameraContextEPNS_5gsdrv18UniqueNativeHandleE");
+    Result (*send_request)(uint32_t, uint32_t *, uint64_t) = service_hook("_ZN2nn2sf4hipc15SendSyncRequestENS_3svc6HandleEPvm");
+    void (*close_session)(uint32_t) = service_hook("_ZN2nn2sf4hipc24CloseClientSessionHandleENS_3svc6HandleE");
+    const unsigned commands[] = {3, 21, 29, 4};
+    for (linked_camera = 0; linked_camera <= 1; ++linked_camera) {
+        uint32_t h;
+        assert(!open_camera(&h));
+        for (unsigned i = 0; i < 4; ++i) {
+            unsigned cmd = commands[i];
+            uint32_t m[16] = {4, 6, 0, 0, 0x49434653, 0, cmd};
+            assert(!send_request(h, m, sizeof m) && m[4] == 0x4f434653);
+            assert(m[6] == (!linked_camera && cmd == 29 ? 0x7c4 : 0));
+            if (!linked_camera && cmd == 21) {
+                assert((m[1] >> 31) && m[2] == 2 && m[3]);
+                uint64_t regs[32] = {0, (uintptr_t)&m[3], 1, 0};
+                assert(svc_thread(0x18, regs) && regs[0] == R_TIMEOUT);
+                regs[0] = m[3]; assert(svc_thread(0x16, regs) && !regs[0]);
+            } else assert(!(m[1] >> 31) && !m[2] && !m[3] && !m[8]);
+        }
+        close_session(h);
+    }
+}
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     struct rlimit lim = {0, 0}; setrlimit(RLIMIT_CORE, &lim);
-    void (*tests[])(void) = {duplicate, capacity, reuse, rebind, host_signal, copied_read_end, purchased_event};
-    const char *names[] = {"duplicate vi registration", "rapid vi event replacement", "storage and handle reuse by another service", "vi rebind at reused storage", "host skip and guest lazy binding", "copied read end of a bound event", "offline purchased-item watcher"};
+    void (*tests[])(void) = {duplicate, capacity, reuse, rebind, host_signal, copied_read_end, purchased_event, camera_sessions};
+    const char *names[] = {"duplicate vi registration", "rapid vi event replacement", "storage and handle reuse by another service", "vi rebind at reused storage", "host skip and guest lazy binding", "copied read end of a bound event", "offline purchased-item watcher", "linked and modular camera replies"};
     int failed = 0;
     for (unsigned i = 0; i < sizeof tests / sizeof *tests; i++) {
         pid_t pid = fork(); assert(pid >= 0);

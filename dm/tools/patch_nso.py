@@ -1362,7 +1362,9 @@ if BUILD_ID in FRAME_STEP and NAME == 'main':
         # The loader supplies zero-filled BSS/key pages for a front patch area.
         # Reserve the frame state after the key page there too; stubs reach it by ADRP.
         IMAGE_SIZE = FS_STATE_OFF + 0x4000
-    assert FS_STATE_OFF % 0x1000 == 0 and (FAR or FS_STATE_OFF + 0x40 <= PATCH_OFF) and not any(IMG[FS_STATE_OFF:]), 'frame step state page'
+    # RESOLUTION_SCALE stubs also use the native quality fields through +0xd7.
+    state_size = 0xd8 if 'RESOLUTION_SCALE' in PATCHES['CAPABILITIES'].get(BUILD_ID, ()) else 0x40
+    assert FS_STATE_OFF % 0x1000 == 0 and (FAR or FS_STATE_OFF + state_size <= PATCH_OFF) and not any(IMG[FS_STATE_OFF:]), 'frame step state page'
     def fs_site(off, orig):
         ob = bytes.fromhex(orig)
         assert IMG[off:off + len(ob)] == ob, f'frame step original bytes mismatch {off:#x}: {bytes(IMG[off:off + len(ob)]).hex()}'
